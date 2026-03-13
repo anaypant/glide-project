@@ -87,7 +87,7 @@ export const accountRouter = router({
         .superRefine((data, ctx) => {
           if (data.fundingSource.type === "bank") {
             const routing = data.fundingSource.routingNumber;
-            if (!routing || routing.length !== 9 || !/^\d{9}$/.test(routing)) {
+            if (!routing || !/^\d{9}$/.test(routing)) {
               ctx.addIssue({
                 code: z.ZodIssueCode.custom,
                 message: "Routing number is required for bank transfers and must be 9 digits",
@@ -98,7 +98,8 @@ export const accountRouter = router({
         })
     )
     .mutation(async ({ input, ctx }) => {
-      const amount = parseFloat(input.amount.toString());
+      // input.amount is already a validated number from Zod (z.number().positive())
+      const amount = input.amount;
 
       // Validate card number when funding via card
       if (input.fundingSource.type === "card" && !isValidCardNumber(input.fundingSource.accountNumber)) {
@@ -129,36 +130,40 @@ export const accountRouter = router({
         });
       }
 
-      // Create transaction
-      await db.insert(transactions).values({
-        accountId: input.accountId,
-        type: "deposit",
-        amount,
-        description: `Funding from ${input.fundingSource.type}`,
-        status: "completed",
-        processedAt: new Date().toISOString(),
+      const newBalance = account.balance + amount;
+
+      // better-sqlite3 transactions are synchronous — no await needed or valid here.
+      // Wrapping insert → fetch → balance update atomically prevents a partial
+      // failure from leaving a recorded deposit with no matching balance update.
+      // Named depositRecord to avoid shadowing the `transactions` schema import.
+      const depositRecord = db.transaction((tx) => {
+        tx.insert(transactions).values({
+          accountId: input.accountId,
+          type: "deposit",
+          amount,
+          description: `Funding from ${input.fundingSource.type}`,
+          status: "completed",
+          processedAt: new Date().toISOString(),
+        }).run();
+
+        const created = tx
+          .select()
+          .from(transactions)
+          .where(eq(transactions.accountId, input.accountId))
+          .orderBy(desc(transactions.createdAt))
+          .limit(1)
+          .get();
+
+        tx.update(accounts)
+          .set({ balance: newBalance })
+          .where(eq(accounts.id, input.accountId))
+          .run();
+
+        return created;
       });
 
-      // Fetch the created transaction (for this account, newest first)
-      const transaction = await db
-        .select()
-        .from(transactions)
-        .where(eq(transactions.accountId, input.accountId))
-        .orderBy(desc(transactions.createdAt))
-        .limit(1)
-        .get();
-
-      // Update account balance
-      const newBalance = account.balance + amount;
-      await db
-        .update(accounts)
-        .set({
-          balance: newBalance,
-        })
-        .where(eq(accounts.id, input.accountId));
-
       return {
-        transaction,
+        transaction: depositRecord,
         newBalance,
       };
     }),

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { trpc } from "@/lib/trpc/client";
 import Link from "next/link";
-import { isValidStateCode } from "@/lib/validation";
+import { isValidStateCode, isValidEmailTld } from "@/lib/validation";
 
 type SignupFormData = {
   email: string;
@@ -26,11 +26,16 @@ export default function SignupPage() {
   const router = useRouter();
   const [step, setStep] = useState(1);
   const [error, setError] = useState("");
+  const [stepValidationAttempted, setStepValidationAttempted] = useState<Record<number, boolean>>({
+    1: false,
+    2: false,
+    3: false,
+  });
 
   const {
     register,
     handleSubmit,
-    formState: { errors },
+    formState: { errors, isSubmitted },
     watch,
     trigger,
   } = useForm<SignupFormData>();
@@ -47,6 +52,7 @@ export default function SignupPage() {
       fieldsToValidate = ["firstName", "lastName", "phoneNumber", "dateOfBirth"];
     }
 
+    setStepValidationAttempted((prev) => ({ ...prev, [step]: true }));
     const isValid = await trigger(fieldsToValidate);
     if (isValid) {
       setStep(step + 1);
@@ -64,6 +70,8 @@ export default function SignupPage() {
       setError(err.message || "Something went wrong");
     }
   };
+
+  const showStepErrors = stepValidationAttempted[step] || (step === 3 && isSubmitted);
 
   return (
     <div className="min-h-screen bg-gray-50 flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
@@ -87,20 +95,15 @@ export default function SignupPage() {
                       value: /^\S+@\S+\.\w{2,}$/i,
                       message: "Invalid email address",
                     },
-                    validate: (value) => {
-                      const tld = value.split(".").pop()?.toLowerCase();
-                      if (tld === "con" || tld === "cmo" || tld === "comn") {
-                        return "Check your email domain (e.g., use .com not .con)";
-                      }
-                      return true;
-                    },
+                    validate: (value) =>
+                      isValidEmailTld(value) || "Check your email domain (e.g., use .com not .con)",
                   })}
                   type="email"
                   autoComplete="email"
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
                 <p className="mt-1 text-xs text-gray-500">Email will be stored in lowercase.</p>
-                {errors.email && <p className="mt-1 text-sm text-red-600">{errors.email.message}</p>}
+                {showStepErrors && errors.email && <p className="mt-1 text-sm text-red-600">{errors.email.message}</p>}
               </div>
 
               <div>
@@ -128,7 +131,7 @@ export default function SignupPage() {
                   type="password"
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
-                {errors.password && <p className="mt-1 text-sm text-red-600">{errors.password.message}</p>}
+                {showStepErrors && errors.password && <p className="mt-1 text-sm text-red-600">{errors.password.message}</p>}
               </div>
 
               <div>
@@ -143,7 +146,7 @@ export default function SignupPage() {
                   type="password"
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
-                {errors.confirmPassword && (
+                {showStepErrors && errors.confirmPassword && (
                   <p className="mt-1 text-sm text-red-600">{errors.confirmPassword.message}</p>
                 )}
               </div>
@@ -162,7 +165,7 @@ export default function SignupPage() {
                     type="text"
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                   />
-                  {errors.firstName && <p className="mt-1 text-sm text-red-600">{errors.firstName.message}</p>}
+                  {showStepErrors && errors.firstName && <p className="mt-1 text-sm text-red-600">{errors.firstName.message}</p>}
                 </div>
 
                 <div>
@@ -174,7 +177,7 @@ export default function SignupPage() {
                     type="text"
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                   />
-                  {errors.lastName && <p className="mt-1 text-sm text-red-600">{errors.lastName.message}</p>}
+                  {showStepErrors && errors.lastName && <p className="mt-1 text-sm text-red-600">{errors.lastName.message}</p>}
                 </div>
               </div>
 
@@ -194,7 +197,7 @@ export default function SignupPage() {
                   placeholder="+1234567890 or 1234567890"
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
-                {errors.phoneNumber && <p className="mt-1 text-sm text-red-600">{errors.phoneNumber.message}</p>}
+                {showStepErrors && errors.phoneNumber && <p className="mt-1 text-sm text-red-600">{errors.phoneNumber.message}</p>}
               </div>
 
               <div>
@@ -216,7 +219,7 @@ export default function SignupPage() {
                   max={new Date().toISOString().split("T")[0]}
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
-                {errors.dateOfBirth && <p className="mt-1 text-sm text-red-600">{errors.dateOfBirth.message}</p>}
+                {showStepErrors && errors.dateOfBirth && <p className="mt-1 text-sm text-red-600">{errors.dateOfBirth.message}</p>}
               </div>
             </div>
           )}
@@ -235,11 +238,12 @@ export default function SignupPage() {
                       message: "SSN must be 9 digits",
                     },
                   })}
-                  type="text"
-                  placeholder="123456789"
+                  type="password"
+                  autoComplete="off"
+                  placeholder="•••••••••"
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
-                {errors.ssn && <p className="mt-1 text-sm text-red-600">{errors.ssn.message}</p>}
+                {showStepErrors && errors.ssn && <p className="mt-1 text-sm text-red-600">{errors.ssn.message}</p>}
               </div>
 
               <div>
@@ -251,7 +255,7 @@ export default function SignupPage() {
                   type="text"
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
-                {errors.address && <p className="mt-1 text-sm text-red-600">{errors.address.message}</p>}
+                {showStepErrors && errors.address && <p className="mt-1 text-sm text-red-600">{errors.address.message}</p>}
               </div>
 
               <div className="grid grid-cols-6 gap-4">
@@ -264,7 +268,7 @@ export default function SignupPage() {
                     type="text"
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                   />
-                  {errors.city && <p className="mt-1 text-sm text-red-600">{errors.city.message}</p>}
+                  {showStepErrors && errors.city && <p className="mt-1 text-sm text-red-600">{errors.city.message}</p>}
                 </div>
 
                 <div className="col-span-1">
@@ -285,7 +289,7 @@ export default function SignupPage() {
                     placeholder="CA"
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                   />
-                  {errors.state && <p className="mt-1 text-sm text-red-600">{errors.state.message}</p>}
+                  {showStepErrors && errors.state && <p className="mt-1 text-sm text-red-600">{errors.state.message}</p>}
                 </div>
 
                 <div className="col-span-2">
@@ -304,7 +308,7 @@ export default function SignupPage() {
                     placeholder="12345"
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                   />
-                  {errors.zipCode && <p className="mt-1 text-sm text-red-600">{errors.zipCode.message}</p>}
+                  {showStepErrors && errors.zipCode && <p className="mt-1 text-sm text-red-600">{errors.zipCode.message}</p>}
                 </div>
               </div>
             </div>

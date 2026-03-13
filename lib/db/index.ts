@@ -59,3 +59,9 @@ export function initDb() {
 
 // Initialize database on import
 initDb();
+
+// PERF-408: Close the SQLite connection gracefully on process exit so the
+// WAL journal is flushed and the file is not left in a locked state.
+process.on("exit", () => sqlite.close());
+process.on("SIGINT", () => { sqlite.close(); process.exit(0); });
+process.on("SIGTERM", () => { sqlite.close(); process.exit(0); });

@@ -35,25 +35,29 @@ export function AccountCreationModal({ onClose, onSuccess }: AccountCreationModa
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-2">Account Type</label>
             <div className="space-y-2">
-              <label className="flex items-center">
+              <label className="flex items-center text-gray-800 cursor-pointer">
                 <input
                   type="radio"
                   value="checking"
                   checked={accountType === "checking"}
                   onChange={(e) => setAccountType(e.target.value as "checking")}
-                  className="mr-2"
+                  className="mr-2 h-4 w-4 accent-blue-600"
                 />
-                <span>Checking Account</span>
+                <span className={accountType === "checking" ? "font-medium text-gray-900" : "text-gray-700"}>
+                  Checking Account
+                </span>
               </label>
-              <label className="flex items-center">
+              <label className="flex items-center text-gray-800 cursor-pointer">
                 <input
                   type="radio"
                   value="savings"
                   checked={accountType === "savings"}
                   onChange={(e) => setAccountType(e.target.value as "savings")}
-                  className="mr-2"
+                  className="mr-2 h-4 w-4 accent-blue-600"
                 />
-                <span>Savings Account</span>
+                <span className={accountType === "savings" ? "font-medium text-gray-900" : "text-gray-700"}>
+                  Savings Account
+                </span>
               </label>
             </div>
           </div>

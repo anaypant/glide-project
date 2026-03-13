@@ -1,12 +1,38 @@
 import { z } from "zod";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { createHmac } from "crypto";
 import { TRPCError } from "@trpc/server";
 import { publicProcedure, router } from "../trpc";
 import { db } from "@/lib/db";
 import { users, sessions } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { isValidEmailTld, isValidStateCode } from "@/lib/validation";
+
+// SEC-301: HMAC-SHA256 is the correct primitive for SSN storage.
+// Unlike bcrypt, HMAC with a server-side secret makes precomputation
+// attacks infeasible even against the small 10^9 SSN search space,
+// because an attacker who steals the DB but not the secret cannot
+// compute anything useful. It is also deterministic, enabling future
+// KYC verification without storing the plaintext.
+const SSN_HMAC_SECRET = process.env.SSN_HMAC_SECRET || "temporary-ssn-secret-for-interview";
+if (!process.env.SSN_HMAC_SECRET) {
+  console.warn("[security] SSN_HMAC_SECRET is not set — using insecure fallback. Set this env var before deploying.");
+}
+
+// A predictable JWT secret enables full session forgery — warn on the same pattern.
+const JWT_SECRET = process.env.JWT_SECRET || "temporary-secret-for-interview";
+if (!process.env.JWT_SECRET) {
+  console.warn("[security] JWT_SECRET is not set — using insecure fallback. Set this env var before deploying.");
+}
+
+function hashSsn(ssn: string): string {
+  return createHmac("sha256", SSN_HMAC_SECRET).update(ssn).digest("hex");
+}
+
+// Append "; Secure" in production so the session cookie is only sent over HTTPS.
+// Omitting this in development allows the app to run on http://localhost without issues.
+const SECURE_COOKIE_FLAG = process.env.NODE_ENV === "production" ? "; Secure" : "";
 
 export const authRouter = router({
   signup: publicProcedure
@@ -56,7 +82,7 @@ export const authRouter = router({
       }
 
       const hashedPassword = await bcrypt.hash(input.password, 10);
-      const hashedSsn = await bcrypt.hash(input.ssn, 10);
+      const hashedSsn = hashSsn(input.ssn);
 
       await db.insert(users).values({
         ...input,
@@ -75,9 +101,7 @@ export const authRouter = router({
       }
 
       // Create session
-      const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET || "temporary-secret-for-interview", {
-        expiresIn: "7d",
-      });
+      const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: "7d" });
 
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + 7);
@@ -91,12 +115,14 @@ export const authRouter = router({
 
       // Set cookie
       if ("setHeader" in ctx.res) {
-        ctx.res.setHeader("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`);
+        ctx.res.setHeader("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800${SECURE_COOKIE_FLAG}`);
       } else {
-        (ctx.res as Headers).set("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`);
+        (ctx.res as Headers).set("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800${SECURE_COOKIE_FLAG}`);
       }
 
-      return { user: { ...user, password: undefined, ssn: undefined }, token };
+      // Token is already set as an HttpOnly cookie — returning it in the body
+      // would make it JS-accessible and partially defeat HttpOnly's purpose.
+      return { user: { ...user, password: undefined, ssn: undefined }, expiresAt: expiresAt.toISOString() };
     }),
 
   login: publicProcedure
@@ -125,9 +151,7 @@ export const authRouter = router({
         });
       }
 
-      const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET || "temporary-secret-for-interview", {
-        expiresIn: "7d",
-      });
+      const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: "7d" });
 
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + 7);
@@ -140,12 +164,12 @@ export const authRouter = router({
       });
 
       if ("setHeader" in ctx.res) {
-        ctx.res.setHeader("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`);
+        ctx.res.setHeader("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800${SECURE_COOKIE_FLAG}`);
       } else {
-        (ctx.res as Headers).set("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`);
+        (ctx.res as Headers).set("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800${SECURE_COOKIE_FLAG}`);
       }
 
-      return { user: { ...user, password: undefined, ssn: undefined }, token };
+      return { user: { ...user, password: undefined, ssn: undefined }, expiresAt: expiresAt.toISOString() };
     }),
 
   logout: publicProcedure.mutation(async ({ ctx }) => {
@@ -167,9 +191,9 @@ export const authRouter = router({
     }
 
     if ("setHeader" in ctx.res) {
-      ctx.res.setHeader("Set-Cookie", `session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
+      ctx.res.setHeader("Set-Cookie", `session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${SECURE_COOKIE_FLAG}`);
     } else {
-      (ctx.res as Headers).set("Set-Cookie", `session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
+      (ctx.res as Headers).set("Set-Cookie", `session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${SECURE_COOKIE_FLAG}`);
     }
 
     return {

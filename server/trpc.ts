@@ -48,7 +48,8 @@ export async function createContext(opts: CreateNextContextOptions | FetchCreate
   let user = null;
   if (token) {
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || "temporary-secret-for-interview") as {
+      const jwtSecret = process.env.JWT_SECRET || "temporary-secret-for-interview";
+      const decoded = jwt.verify(token, jwtSecret) as {
         userId: number;
       };
 

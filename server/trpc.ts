@@ -54,7 +54,12 @@ export async function createContext(opts: CreateNextContextOptions | FetchCreate
 
       const session = await db.select().from(sessions).where(eq(sessions.token, token)).get();
 
-      if (session && new Date(session.expiresAt) > new Date()) {
+      // Invalidate session 5 minutes before expiry for security
+      const expiryBufferMs = 5 * 60 * 1000;
+      const isValidSession =
+        session && new Date(session.expiresAt).getTime() - expiryBufferMs > Date.now();
+
+      if (isValidSession) {
         user = await db.select().from(users).where(eq(users.id, decoded.userId)).get();
         const expiresIn = new Date(session.expiresAt).getTime() - new Date().getTime();
         if (expiresIn < 60000) {

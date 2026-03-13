@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { trpc } from "@/lib/trpc/client";
 import Link from "next/link";
+import { isValidStateCode } from "@/lib/validation";
 
 type SignupFormData = {
   email: string;
@@ -83,13 +84,22 @@ export default function SignupPage() {
                   {...register("email", {
                     required: "Email is required",
                     pattern: {
-                      value: /^\S+@\S+$/i,
+                      value: /^\S+@\S+\.\w{2,}$/i,
                       message: "Invalid email address",
+                    },
+                    validate: (value) => {
+                      const tld = value.split(".").pop()?.toLowerCase();
+                      if (tld === "con" || tld === "cmo" || tld === "comn") {
+                        return "Check your email domain (e.g., use .com not .con)";
+                      }
+                      return true;
                     },
                   })}
                   type="email"
+                  autoComplete="email"
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
+                <p className="mt-1 text-xs text-gray-500">Email will be stored in lowercase.</p>
                 {errors.email && <p className="mt-1 text-sm text-red-600">{errors.email.message}</p>}
               </div>
 
@@ -109,7 +119,10 @@ export default function SignupPage() {
                         const commonPasswords = ["password", "12345678", "qwerty"];
                         return !commonPasswords.includes(value.toLowerCase()) || "Password is too common";
                       },
+                      hasUpperCase: (value) => /[A-Z]/.test(value) || "Password must contain an uppercase letter",
+                      hasLowerCase: (value) => /[a-z]/.test(value) || "Password must contain a lowercase letter",
                       hasNumber: (value) => /\d/.test(value) || "Password must contain a number",
+                      hasSpecial: (value) => /[^A-Za-z0-9]/.test(value) || "Password must contain a special character",
                     },
                   })}
                   type="password"
@@ -173,12 +186,12 @@ export default function SignupPage() {
                   {...register("phoneNumber", {
                     required: "Phone number is required",
                     pattern: {
-                      value: /^\d{10}$/,
-                      message: "Phone number must be 10 digits",
+                      value: /^\+?\d{10,15}$/,
+                      message: "Phone number must be 10-15 digits (optional + for international)",
                     },
                   })}
                   type="tel"
-                  placeholder="1234567890"
+                  placeholder="+1234567890 or 1234567890"
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
                 {errors.phoneNumber && <p className="mt-1 text-sm text-red-600">{errors.phoneNumber.message}</p>}
@@ -189,8 +202,18 @@ export default function SignupPage() {
                   Date of Birth
                 </label>
                 <input
-                  {...register("dateOfBirth", { required: "Date of birth is required" })}
+                  {...register("dateOfBirth", {
+                    required: "Date of birth is required",
+                    validate: (value) => {
+                      const birth = new Date(value);
+                      const today = new Date();
+                      if (birth >= today) return "Date must be in the past";
+                      const age = (today.getTime() - birth.getTime()) / (365.25 * 24 * 60 * 60 * 1000);
+                      return age >= 18 || "You must be 18 or older";
+                    },
+                  })}
                   type="date"
+                  max={new Date().toISOString().split("T")[0]}
                   className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
                 />
                 {errors.dateOfBirth && <p className="mt-1 text-sm text-red-600">{errors.dateOfBirth.message}</p>}
@@ -249,13 +272,15 @@ export default function SignupPage() {
                     State
                   </label>
                   <input
-                    {...register("state", {
-                      required: "State is required",
-                      pattern: {
-                        value: /^[A-Z]{2}$/,
-                        message: "Use 2-letter state code",
-                      },
-                    })}
+                  {...register("state", {
+                    required: "State is required",
+                    pattern: {
+                      value: /^[A-Za-z]{2}$/,
+                      message: "Use 2-letter state code",
+                    },
+                    validate: (value) =>
+                      isValidStateCode(value) || "Invalid state code. Use a valid US state abbreviation (e.g., CA, NY).",
+                  })}
                     type="text"
                     placeholder="CA"
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"

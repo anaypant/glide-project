@@ -6,21 +6,42 @@ import { publicProcedure, router } from "../trpc";
 import { db } from "@/lib/db";
 import { users, sessions } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
+import { isValidEmailTld, isValidStateCode } from "@/lib/validation";
 
 export const authRouter = router({
   signup: publicProcedure
     .input(
       z.object({
-        email: z.string().email().toLowerCase(),
-        password: z.string().min(8),
+        email: z
+          .string()
+          .email("Invalid email address")
+          .toLowerCase()
+          .refine(isValidEmailTld, "Invalid email domain (check for typos like .con instead of .com)"),
+        password: z
+          .string()
+          .min(8)
+          .refine(
+            (p) => /[A-Z]/.test(p) && /[a-z]/.test(p) && /\d/.test(p) && /[^A-Za-z0-9]/.test(p),
+            "Password must include uppercase, lowercase, number, and special character"
+          ),
         firstName: z.string().min(1),
         lastName: z.string().min(1),
         phoneNumber: z.string().regex(/^\+?\d{10,15}$/),
-        dateOfBirth: z.string(),
+        dateOfBirth: z.string().refine((d) => {
+          const birth = new Date(d);
+          const today = new Date();
+          if (isNaN(birth.getTime()) || birth >= today) return false;
+          const age = (today.getTime() - birth.getTime()) / (365.25 * 24 * 60 * 60 * 1000);
+          return age >= 18;
+        }, "Must be 18 or older with a valid date of birth in the past"),
         ssn: z.string().regex(/^\d{9}$/),
         address: z.string().min(1),
         city: z.string().min(1),
-        state: z.string().length(2).toUpperCase(),
+        state: z
+          .string()
+          .length(2)
+          .toUpperCase()
+          .refine(isValidStateCode, "Invalid state code. Use a valid 2-letter US state abbreviation."),
         zipCode: z.string().regex(/^\d{5}$/),
       })
     )
@@ -35,10 +56,12 @@ export const authRouter = router({
       }
 
       const hashedPassword = await bcrypt.hash(input.password, 10);
+      const hashedSsn = await bcrypt.hash(input.ssn, 10);
 
       await db.insert(users).values({
         ...input,
         password: hashedPassword,
+        ssn: hashedSsn,
       });
 
       // Fetch the created user
@@ -59,6 +82,7 @@ export const authRouter = router({
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + 7);
 
+      await db.delete(sessions).where(eq(sessions.userId, user.id));
       await db.insert(sessions).values({
         userId: user.id,
         token,
@@ -72,7 +96,7 @@ export const authRouter = router({
         (ctx.res as Headers).set("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`);
       }
 
-      return { user: { ...user, password: undefined }, token };
+      return { user: { ...user, password: undefined, ssn: undefined }, token };
     }),
 
   login: publicProcedure
@@ -108,6 +132,7 @@ export const authRouter = router({
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + 7);
 
+      await db.delete(sessions).where(eq(sessions.userId, user.id));
       await db.insert(sessions).values({
         userId: user.id,
         token,
@@ -120,7 +145,7 @@ export const authRouter = router({
         (ctx.res as Headers).set("Set-Cookie", `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`);
       }
 
-      return { user: { ...user, password: undefined }, token };
+      return { user: { ...user, password: undefined, ssn: undefined }, token };
     }),
 
   logout: publicProcedure.mutation(async ({ ctx }) => {
@@ -147,6 +172,9 @@ export const authRouter = router({
       (ctx.res as Headers).set("Set-Cookie", `session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
     }
 
-    return { success: true, message: ctx.user ? "Logged out successfully" : "No active session" };
+    return {
+      success: !!ctx.user,
+      message: ctx.user ? "Logged out successfully" : "No active session to log out",
+    };
   }),
 });

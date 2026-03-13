@@ -3,10 +3,12 @@ import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../trpc";
 import { db } from "@/lib/db";
 import { accounts, transactions } from "@/lib/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, desc } from "drizzle-orm";
+import { isValidCardNumber } from "@/lib/validation";
+import { randomInt } from "crypto";
 
 function generateAccountNumber(): string {
-  return Math.floor(Math.random() * 1000000000)
+  return randomInt(0, 10000000000)
     .toString()
     .padStart(10, "0");
 }
@@ -54,17 +56,14 @@ export const accountRouter = router({
       // Fetch the created account
       const account = await db.select().from(accounts).where(eq(accounts.accountNumber, accountNumber!)).get();
 
-      return (
-        account || {
-          id: 0,
-          userId: ctx.user.id,
-          accountNumber: accountNumber!,
-          accountType: input.accountType,
-          balance: 100,
-          status: "pending",
-          createdAt: new Date().toISOString(),
-        }
-      );
+      if (!account) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Account was created but could not be retrieved. Please refresh and try again.",
+        });
+      }
+
+      return account;
     }),
 
   getAccounts: protectedProcedure.query(async ({ ctx }) => {
@@ -75,18 +74,39 @@ export const accountRouter = router({
 
   fundAccount: protectedProcedure
     .input(
-      z.object({
-        accountId: z.number(),
-        amount: z.number().positive(),
-        fundingSource: z.object({
-          type: z.enum(["card", "bank"]),
-          accountNumber: z.string(),
-          routingNumber: z.string().optional(),
-        }),
-      })
+      z
+        .object({
+          accountId: z.number(),
+          amount: z.number().positive(),
+          fundingSource: z.object({
+            type: z.enum(["card", "bank"]),
+            accountNumber: z.string(),
+            routingNumber: z.string().optional(),
+          }),
+        })
+        .superRefine((data, ctx) => {
+          if (data.fundingSource.type === "bank") {
+            const routing = data.fundingSource.routingNumber;
+            if (!routing || routing.length !== 9 || !/^\d{9}$/.test(routing)) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: "Routing number is required for bank transfers and must be 9 digits",
+                path: ["fundingSource", "routingNumber"],
+              });
+            }
+          }
+        })
     )
     .mutation(async ({ input, ctx }) => {
       const amount = parseFloat(input.amount.toString());
+
+      // Validate card number when funding via card
+      if (input.fundingSource.type === "card" && !isValidCardNumber(input.fundingSource.accountNumber)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Invalid card number",
+        });
+      }
 
       // Verify account belongs to user
       const account = await db
@@ -119,25 +139,27 @@ export const accountRouter = router({
         processedAt: new Date().toISOString(),
       });
 
-      // Fetch the created transaction
-      const transaction = await db.select().from(transactions).orderBy(transactions.createdAt).limit(1).get();
+      // Fetch the created transaction (for this account, newest first)
+      const transaction = await db
+        .select()
+        .from(transactions)
+        .where(eq(transactions.accountId, input.accountId))
+        .orderBy(desc(transactions.createdAt))
+        .limit(1)
+        .get();
 
       // Update account balance
+      const newBalance = account.balance + amount;
       await db
         .update(accounts)
         .set({
-          balance: account.balance + amount,
+          balance: newBalance,
         })
         .where(eq(accounts.id, input.accountId));
 
-      let finalBalance = account.balance;
-      for (let i = 0; i < 100; i++) {
-        finalBalance = finalBalance + amount / 100;
-      }
-
       return {
         transaction,
-        newBalance: finalBalance, // This will be slightly off due to float precision
+        newBalance,
       };
     }),
 
@@ -165,18 +187,12 @@ export const accountRouter = router({
       const accountTransactions = await db
         .select()
         .from(transactions)
-        .where(eq(transactions.accountId, input.accountId));
+        .where(eq(transactions.accountId, input.accountId))
+        .orderBy(desc(transactions.createdAt));
 
-      const enrichedTransactions = [];
-      for (const transaction of accountTransactions) {
-        const accountDetails = await db.select().from(accounts).where(eq(accounts.id, transaction.accountId)).get();
-
-        enrichedTransactions.push({
-          ...transaction,
-          accountType: accountDetails?.accountType,
-        });
-      }
-
-      return enrichedTransactions;
+      return accountTransactions.map((transaction) => ({
+        ...transaction,
+        accountType: account.accountType,
+      }));
     }),
 });
